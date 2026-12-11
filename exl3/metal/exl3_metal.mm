@@ -2,7 +2,10 @@
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #include <mach/mach_time.h>
+#include <pthread.h>
+#include <sys/resource.h>
 #include <algorithm>
+#include <atomic>
 #include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
@@ -29,6 +32,94 @@ double now_ms() {
     static mach_timebase_info_data_t tb;
     if (!tb.denom) mach_timebase_info(&tb);
     return (double)mach_absolute_time() * tb.numer / tb.denom / 1e6;
+}
+
+// EXL3M_KEEPWARM=1 (off by default). Decode submits one small job per layer about 1 ms apart, and the M6's GPU dozes in those gaps: a job takes
+// 0.12 ms back-to-back, 0.18 ms after 0.4 ms idle, 0.50 ms after 1.6 ms. While jobs are being submitted, one thread runs back-to-back 64 KiB
+// blits on its own queue, which holds a job near 0.09 ms at any gap (decode 38 -> 47 tok/s, 2026-12-10). It parks 300 ms after the last submit.
+// A request shows as CPU use by this process before its first GPU job, and a GPU that is already awake by then is worth 160 ms of first-token
+// time after an idle gap (622 -> 462 ms), so the parked thread also wakes itself when the process gets busy (checked every 10 ms).
+// Two blits stay in flight: inside the engine one blit takes the thread 0.13 ms to turn around, long enough for the GPU to doze in the quiet
+// start of a request; with a second one already queued the first token after an idle gap comes 165 ms sooner, for 0.08 of a core.
+const bool keepwarm_on = [] { const char *e = getenv("EXL3M_KEEPWARM"); return e && atoi(e) != 0; }();
+
+struct KeepWarm {
+    std::atomic<uint64_t> last{0};   // mach_absolute_time() of the last submit; 0 = the thread is parked
+    uint64_t hold;
+    dispatch_semaphore_t wake;
+    id<MTLCommandQueue> q;
+    id<MTLBuffer> src, dst;
+    id<MTLCommandBuffer> queued;   // the blit committed before the newest one (used by the thread only)
+    bool started = false;
+
+    explicit KeepWarm(id<MTLDevice> dev) {
+        mach_timebase_info_data_t tb;
+        mach_timebase_info(&tb);
+        hold = 300000000ULL * tb.denom / tb.numer;
+        wake = dispatch_semaphore_create(0);
+        q = [dev newCommandQueue];
+        src = [dev newBufferWithLength:65536 options:MTLResourceStorageModeShared];
+        dst = [dev newBufferWithLength:65536 options:MTLResourceStorageModeShared];
+        pthread_t th;
+        started = wake && q && src && dst && pthread_create(&th, nullptr, run, this) == 0;
+        if (started) pthread_detach(th);
+        else fprintf(stderr, "exl3m: keep-warm initialization failed\n");
+    }
+    static uint64_t cpu_us() {   // CPU time this process has used so far
+        struct rusage r;
+        getrusage(RUSAGE_SELF, &r);
+        return (uint64_t)(r.ru_utime.tv_sec + r.ru_stime.tv_sec) * 1000000 + (uint64_t)(r.ru_utime.tv_usec + r.ru_stime.tv_usec);
+    }
+    enum Blit { FAILED, PRIMED, DONE };   // PRIMED: committed the first blit after a park or a failure, nothing to wait for yet
+    Blit blit() {   // commit one blit, then wait for the one committed before it
+        @autoreleasepool {
+            id<MTLCommandBuffer> cb = [q commandBuffer];
+            id<MTLBlitCommandEncoder> en = [cb blitCommandEncoder];
+            if (!en) { queued = nil; return FAILED; }
+            [en copyFromBuffer:src sourceOffset:0 toBuffer:dst destinationOffset:0 size:65536];
+            [en endEncoding];
+            [cb commit];
+            id<MTLCommandBuffer> prev = queued;
+            queued = cb;
+            if (!prev) return PRIMED;
+            [prev waitUntilCompleted];
+            if (prev.status == MTLCommandBufferStatusCompleted) return DONE;
+            queued = nil;
+            return FAILED;
+        }
+    }
+    static void *run(void *arg) {
+        KeepWarm *s = (KeepWarm *)arg;
+        pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+        pthread_setname_np("exl3m keep-warm");
+        fprintf(stderr, "exl3m: keep-warm on (EXL3M_KEEPWARM), 64 KiB blits, 300 ms idle\n");
+        bool failing = false;
+        for (;;) {
+            uint64_t t = s->last.load(std::memory_order_acquire);
+            if (!t) {   // parked: a submit signals; otherwise look every 10 ms whether the process used more than a quarter of a core
+                const uint64_t c0 = cpu_us();
+                if (dispatch_semaphore_wait(s->wake, dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_MSEC)) && cpu_us() - c0 > 2500)
+                    s->last.compare_exchange_strong(t, mach_absolute_time(), std::memory_order_acq_rel);
+                continue;
+            }
+            if ((int64_t)(mach_absolute_time() - t) >= (int64_t)s->hold) {   // park only if no submit changed the stamp meanwhile
+                if (s->last.compare_exchange_strong(t, 0, std::memory_order_acq_rel)) s->queued = nil;
+                continue;
+            }
+            const Blit r = s->blit();
+            if (r != PRIMED && (r == DONE) == failing) {   // one line when a completed blit follows failures, one when a failure follows success
+                failing = !failing;
+                fprintf(stderr, "exl3m: keep-warm blit %s\n", failing ? "failed; retrying every 100 ms while jobs run" : "works again");
+            }
+            if (r == FAILED) usleep(100000);
+        }
+    }
+};
+
+// Called after every job commit. The state is never destroyed: the thread lives as long as the process, so nothing it uses can go away under it.
+void keepwarm_touch(__unsafe_unretained id<MTLDevice> dev) {
+    static KeepWarm *const s = new KeepWarm(dev);
+    if (s->started && !s->last.exchange(mach_absolute_time(), std::memory_order_acq_rel)) dispatch_semaphore_signal(s->wake);   // it was parked
 }
 
 struct UnitDH { uint64_t blob; int32_t rows[8]; };            // = MSL UnitD (40 B)
@@ -338,6 +429,7 @@ int exl3m_moe_rows_submit(exl3m_ctx *c, const float *x, int m, int n_pairs, cons
         j->dec = true;
         j->t_encode = j->t_submit - t0;
         [cb commit];
+        if (keepwarm_on) keepwarm_touch(c->dev);
         *jobp = j;
         { std::lock_guard<std::mutex> l(c->stmu); c->st.decode_calls++; c->st.blobs_staged += (uint64_t)nstaged; c->st.blobs_mapped += (uint64_t)(nu - (int)nstaged); }
         return 0;
@@ -603,6 +695,7 @@ static int prefill_submit_impl(exl3m_ctx *c, const void *x, bool half_io, int n_
         exl3m_job *j = new exl3m_job{ s, cb, y_out, half_io ? xbytes / 2 : xbytes, half_io ? s->p_yh : s->p_y, now_ms(), 0, tc };
         j->t_encode = j->t_submit - t0;
         [cb commit];
+        if (keepwarm_on) keepwarm_touch(c->dev);
         *jobp = j;
         { std::lock_guard<std::mutex> l(c->stmu); c->st.prefill_calls++; c->st.blobs_staged += (uint64_t)nstaged; c->st.blobs_mapped += (uint64_t)((size_t)nu - nstaged); }
         return 0;

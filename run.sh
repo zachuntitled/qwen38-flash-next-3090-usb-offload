@@ -341,7 +341,7 @@ build_libs() {
     elif [ -f "$BUNDLE/metal/libexl3metal.dylib" ]; then mkdir -p "$HOME/exl3/metal"; cp "$BUNDLE/metal/libexl3metal.dylib" "$HOME/exl3/metal/libexl3metal.dylib"; ok "installed libexl3metal.dylib from $BUNDLE/metal"
     else bad "no Metal toolchain and no $BUNDLE/metal/libexl3metal.dylib: run ./run.sh --build-metal on a Mac with the Metal toolchain"; fi
   else ok "libexl3metal.dylib present"; fi
-  [ -f "$HOME/exl3/metal/libexl3metal.dylib" ] && expected_sha libexl3metal "$HOME/exl3/metal/libexl3metal.dylib" 31849fa68888420558c975986d4db39ca501c77734aaa896c7068af5536e73a6   # config LS (Opt125); LM / LR: 0248dd0b
+  [ -f "$HOME/exl3/metal/libexl3metal.dylib" ] && expected_sha libexl3metal "$HOME/exl3/metal/libexl3metal.dylib" 60957c107dfeb0f1a4e36c3ebfe7b69cb2db8e865684867afdeaeb4e9e01a43a   # config LS + keep-warm (2026-12-10); LS without keep-warm: 31849fa6; LM / LR: 0248dd0b
   # libcudart (the CUDA runtime shim) embeds CPython: use the interpreter the tinygrad venv runs on
   py_prefix=$("$HOME/tinygrad/.venv/bin/python" -c "import sys; print(sys.base_prefix)")
   h=$(hash_files "$REPO/shim/tgcudart.cpp" "$REPO/shim/tgcublas.cpp" "$REPO/shim/tgcuda_launch.h" "$REPO/shim/build-libcudart.sh"); h="$h-$(basename "$py_prefix")"
@@ -454,7 +454,8 @@ host_prereqs() {
   local slots; slots=$(python3 -c "import json,sys; print(json.load(open('$CONFIG'))['env'].get('STRATA_EXL3_METAL_SLOTS', '0'))")
   local bytes=$((slots * 1867776))
   info "STRATA_EXL3_METAL_SLOTS $slots: $((bytes / 1000000)) MB of mlocked, Metal-registered expert slots on the mini side (config C ships 6400)"
-  case "$CONFIG_NAME" in strata-exl3-full512-c|strata-exl3-full512-d|strata-exl3-full512-e|strata-exl3-full512-f|strata-exl3-full512-g|strata-exl3-full512-h|strata-exl3-full512-s2|strata-exl3-full512-am|strata-exl3-full512-l|strata-exl3-full512-lq|strata-exl3-full512-lm|strata-exl3-full512-ln|strata-exl3-full512-lo|strata-exl3-full512-lp|strata-exl3-full512-lr|strata-exl3-full512-ls) if [ "$slots" != 6400 ]; then warn "config C/D/E/F/G/H/S2 is measured with STRATA_EXL3_METAL_SLOTS 6400, the rendered config has $slots"; fi;; esac
+  case "$CONFIG_NAME" in strata-exl3-full512-c|strata-exl3-full512-d|strata-exl3-full512-e|strata-exl3-full512-f|strata-exl3-full512-g|strata-exl3-full512-h|strata-exl3-full512-s2|strata-exl3-full512-am|strata-exl3-full512-l|strata-exl3-full512-lq|strata-exl3-full512-lm|strata-exl3-full512-ln|strata-exl3-full512-lo|strata-exl3-full512-lp|strata-exl3-full512-lr) if [ "$slots" != 6400 ]; then warn "config C/D/E/F/G/H/S2 is measured with STRATA_EXL3_METAL_SLOTS 6400, the rendered config has $slots"; fi;;
+    strata-exl3-full512-ls) if [ "$slots" != 8192 ]; then warn "config LS is measured with STRATA_EXL3_METAL_SLOTS 8192 (2026-12-10), the rendered config has $slots"; fi;; esac
   # wired limits: the LRU is locked memory; above the default cap mlock fails (errno 35) and the slots swap out
   local wl gl ul; wl=$(sysnum iogpu.wired_limit_mb); gl=$(sysnum vm.global_user_wire_limit); ul=$(sysnum vm.user_wire_limit)
   # iogpu.wired_limit_mb 0 = the macOS default, which scales with RAM: on the 16 GiB mini it is below 14 GiB, and then vm.global_user_wire_limit (12,451 MiB by default) shows it
