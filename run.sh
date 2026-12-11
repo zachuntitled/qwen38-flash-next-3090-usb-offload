@@ -306,7 +306,7 @@ build_packs() {   # dense pack + tokenizer + MTP draft (Strata's tools, docs/rep
   if [ $CHECK -eq 1 ]; then info "--check: would run tools/iq_pack.py, mtp_fetch.py, mtp_pack.py, mtp_rt.py (5.2 GB range fetch)"; return; fi
   [ -f "$q/packs/iq3_s/dense.bin" ] || STRATA_GGUF_PY="$HOME/strata-linux/_deps/strata_llamacpp-src/gguf-py" "$py" "$HOME/strata/tools/iq_pack.py" --gguf "$g1" --out "$q/packs/iq3_s"
   if [ ! -f "$q/mtp/rt/dense.bin" ]; then
-    (cd "$HOME/strata" && "$py" tools/mtp_fetch.py fetch --out "$q/mtp" && "$py" tools/mtp_pack.py --src "$q/mtp" --experts q2_0 --out "$q/mtp/mtp-q2_0.gguf" \
+    (cd "$HOME/strata" && export STRATA_GGUF_PY="$HOME/strata-linux/_deps/strata_llamacpp-src/gguf-py" && "$py" tools/mtp_fetch.py fetch --out "$q/mtp" && "$py" tools/mtp_pack.py --src "$q/mtp" --experts q2_0 --out "$q/mtp/mtp-q2_0.gguf" \
        && "$py" tools/mtp_rt.py --gguf "$q/mtp/mtp-q2_0.gguf" --out "$q/mtp/rt" && cp data/draft_vocab.bin "$q/mtp/rt/draft_vocab.bin")
   fi
   ok "dense pack + MTP draft built"

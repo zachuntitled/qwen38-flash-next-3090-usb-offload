@@ -11,6 +11,7 @@
 # Platform is linux/arm64 (the redist tarballs are linux-sbsa; on an Apple-silicon Mac that is native, elsewhere it is emulated and slow).
 # apt: only the packages named below are version-pinned; their dependencies come from the same archive snapshot of the day and float.
 # The Ubuntu archive drops superseded versions: if a pin is gone the build stops at apt with "Version ... not found" (then update the pins).
+# xz-utils, git, ca-certificates and curl float: their pinned versions were superseded by security updates (they only fetch and unpack sha256/commit-pinned inputs).
 
 ARG UBUNTU=ubuntu:24.04@sha256:534baea6a22c03a63003dbc8dbe78fe34bc0d7e595d9a9dc9834884ff530eb55
 # The mini's $HOME. exl3_strata.fatbin embeds a build-path-dependent id, so the three source trees are built at exactly the path the shipped one
@@ -23,7 +24,7 @@ ARG BUILD_ROOT
 ENV DEBIAN_FRONTEND=noninteractive BUILD_ROOT=${BUILD_ROOT} HOME=${BUILD_ROOT} LC_ALL=C.UTF-8
 RUN apt-get update && apt-get install -y --no-install-recommends \
       g++=4:13.2.0-7ubuntu1 make=4.3-4.1build2 cmake=3.28.3-1build7 ninja-build=1.11.1-2 python3=3.12.3-0ubuntu2.1 \
-      xz-utils=5.6.1+really5.4.5-1ubuntu0.3 file=1:5.45-3build1 git=1:2.43.0-1ubuntu7.3 ca-certificates=20260601~24.04.1 curl=8.5.0-2ubuntu10.15 \
+      xz-utils file=1:5.45-3build1 git ca-certificates curl \
  && rm -rf /var/lib/apt/lists/*
 # CUDA 13.4.92 (cuda_nvcc, cudart, crt, libnvvm, cuobjdump, nvdisasm, profiler_api; cccl 13.3.4.3.1), merged into one tree like the mini's ~/cuda-13.4.
 # Each tarball is checked against NVIDIA's redist manifest (redistrib_13.4.2.json) sha256.
@@ -98,7 +99,7 @@ CMD ["sh", "-c", "rm -rf /out/fatbins /out/engine && cp -a /bundle/. /out/ && ec
 FROM --platform=linux/arm64 ${UBUNTU} AS fetcher
 ENV DEBIAN_FRONTEND=noninteractive LC_ALL=C.UTF-8 PYTHONUNBUFFERED=1
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      python3=3.12.3-0ubuntu2.1 python3-venv=3.12.3-0ubuntu2.1 curl=8.5.0-2ubuntu10.15 ca-certificates=20260601~24.04.1 \
+      python3=3.12.3-0ubuntu2.1 python3-venv=3.12.3-0ubuntu2.1 curl ca-certificates \
  && rm -rf /var/lib/apt/lists/*
 # numpy only: pack_td.py / pack_exl3.py need nothing else when run with --no-neon (libexl3cpu is a macOS dylib)
 RUN python3 -m venv /opt/venv && /opt/venv/bin/pip install --no-cache-dir numpy==2.5.3
